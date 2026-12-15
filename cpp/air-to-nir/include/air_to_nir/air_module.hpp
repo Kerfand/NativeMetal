@@ -237,6 +237,8 @@ enum class AirArgKind : uint8_t {
     RenderTargetInput,
     ArgumentBuffer,
     VisibleFunctionTable,
+    AmplificationId,
+    AmplificationCount,
 };
 
 enum class AirInterpMode : uint8_t {

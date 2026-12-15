@@ -2158,6 +2158,39 @@ fn resource_create_view_impl(
                     && view_size_bytes >= ls
                     && (view_size_bytes % ls) == 0
             });
+        // fuxi r411: levels of a 1x TILE6_3 depth pyramid (the caller lays it out; every level is 4 KiB aligned and tiled).
+        let tiled63_mip_ok = parent_desc.layout == ImageLayout::Tiled6_3 as u16
+            && (parent_desc.pixel_format == PixelFormat::Depth32Float as u16
+                || parent_desc.pixel_format == PixelFormat::Depth16Unorm as u16
+                || parent_desc.pixel_format == PixelFormat::Stencil8 as u16)
+            && parent_samples == 1
+            && view_layout == parent_desc.layout
+            && view_blk == parent_blk
+            && width <= parent_desc.width
+            && height <= parent_desc.height
+            && (byte_offset & 4095) == 0
+            && metal_plan::compute_tiled63_layout(width, height, parent_desc.pixel_format, 1, 1).is_some_and(|t| {
+                let single = u64::from(stride_bytes) * u64::from(t.pixel_height_aligned);
+                // Smaller than the parent, or the parent itself is a pyramid (larger than its level 0).
+                (width < parent_desc.width || height < parent_desc.height || (byte_offset == 0 && parent_desc.gpu_addr.size_bytes > single))
+                    && stride_bytes >= t.pixel_pitch
+                    && stride_bytes <= parent_desc.stride_bytes
+                    && (stride_bytes % t.pitch_align_bytes) == 0
+                    && view_size_bytes >= single
+            });
+        // fuxi r412: the S8 pyramid that follows the D32F levels of a split Depth32Float_Stencil8 pyramid.
+        let split_stencil_ok = parent_desc.layout == ImageLayout::Tiled6_3 as u16
+            && view_layout == parent_desc.layout
+            && parent_desc.pixel_format == PixelFormat::Depth32Float as u16
+            && pixel_format == PixelFormat::Stencil8 as u16
+            && parent_samples == 1
+            && width == parent_desc.width
+            && height == parent_desc.height
+            && byte_offset != 0
+            && (byte_offset & 4095) == 0
+            && byte_offset.checked_add(view_size_bytes) == Some(parent_desc.gpu_addr.size_bytes)
+            && metal_plan::compute_tiled63_layout(width, height, pixel_format, 1, 1)
+                .is_some_and(|t| t.pixel_pitch == stride_bytes && view_size_bytes >= u64::from(t.layer_size));
         let d32fs8_plane_ok = parent_desc.layout == ImageLayout::Tiled6_3 as u16
             && parent_desc.pixel_format == PixelFormat::Depth32FloatStencil8 as u16
             && (pixel_format == PixelFormat::Stencil8 as u16
@@ -2175,7 +2208,7 @@ fn resource_create_view_impl(
             )
             .is_some_and(|p| p.pixel_pitch == stride_bytes && view_size_bytes >= u64::from(p.layer_size));
         if view_layout != parent_desc.layout
-            || (!d32fs8_plane_ok
+            || (!d32fs8_plane_ok && !tiled63_mip_ok && !split_stencil_ok
                 && ((!full_surface_ok && !tiled63_slice_ok)
                     || width != parent_desc.width
                     || height != parent_desc.height
@@ -12758,6 +12791,51 @@ mod tests {
             NM_V2_OK
         );
         nm_v2_device_destroy(dev);
+    }
+
+    // fuxi r412: Weather (VFX "DEPTH_MIPMAPPED"): Depth32Float_Stencil8, 4 levels, kept as a D32F pyramid + an S8 pyramid.
+    #[test]
+    fn fuxi_split_depth_stencil_pyramid_views() {
+        for (w0, h0) in [(16u32, 16u32), (603, 1311)] {
+            let mock = backend_xnu_adreno::transport::MockXnuTransport::default();
+            let dev = device_create_with_backend(XnuAdrenoBackend::new(mock, 1).expect("mock backend"));
+            let pyramid = |fmt: u16| {
+                let (mut off, mut v, mut p0) = (0u64, Vec::new(), 0u32);
+                for l in 0..4u32 {
+                    let t = metal_plan::compute_tiled63_layout(w0 >> l, h0 >> l, fmt, 1, 1).unwrap();
+                    if l == 0 { p0 = t.pixel_pitch; }
+                    let pitch = (p0 >> l).next_multiple_of(t.pitch_align_bytes);
+                    let size = (u64::from(pitch) * u64::from(t.pixel_height_aligned)).next_multiple_of(4096);
+                    v.push((off, size, pitch, w0 >> l, h0 >> l));
+                    off += size;
+                }
+                (off, v)
+            };
+            let (d32, s8) = (PixelFormat::Depth32Float as u16, PixelFormat::Stencil8 as u16);
+            let ((ds, dl), (ss, sl)) = (pyramid(d32), pyramid(s8));
+            let tiled = ImageLayout::Tiled6_3 as u16;
+            let mut root = NmV2ResourceInfo::default();
+            assert_eq!(nm_v2_resource_alloc_with_layout(dev, ResourceKind::Texture2D as u16, ds + ss, 4096, d32, tiled, w0, h0, dl[0].2, 0, &mut root), NM_V2_OK);
+            let view = |p: &NmV2ResourceInfo, off: u64, size: u64, fmt: u16, w: u32, h: u32, pitch: u32| {
+                let mut v = NmV2ResourceInfo::default();
+                let rc = nm_v2_resource_create_view_with_layout(dev, p.token_id, p.token_generation, p.token_kind, p.token_flags,
+                    ResourceKind::TextureView as u16, tiled, off, size, fmt, w, h, pitch, &mut v);
+                (rc, v)
+            };
+            for &(off, size, pitch, w, h) in &dl {
+                let (rc, v) = view(&root, off, size, d32, w, h, pitch);
+                assert_eq!((rc, v.gpu_va), (NM_V2_OK, root.gpu_va + off));
+                assert_eq!(view(&root, off, ds - off, d32, w, h, pitch).0, NM_V2_OK);
+            }
+            let (rc, st) = view(&root, ds, ss, s8, w0, h0, sl[0].2);
+            assert_eq!(rc, NM_V2_OK);
+            for &(off, size, pitch, w, h) in &sl {
+                let (rc, v) = view(&st, off, size, s8, w, h, pitch);
+                assert_eq!((rc, v.gpu_va), (NM_V2_OK, root.gpu_va + ds + off));
+            }
+            assert_ne!(view(&root, 2048, dl[1].1, d32, dl[1].3, dl[1].4, dl[1].2).0, NM_V2_OK);
+            nm_v2_device_destroy(dev);
+        }
     }
 
     #[test]

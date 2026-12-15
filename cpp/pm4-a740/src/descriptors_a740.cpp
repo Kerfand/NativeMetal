@@ -1058,7 +1058,8 @@ NmEmitStatus nm_a740_pack_texture_descriptor_ex(const NmA740TextureDescParams *p
     } else if (is_tiled63) {
         if (params->tex_type == NM_A740_TEX_1D ||
             params->tex_type == NM_A740_TEX_3D ||
-            params->tex_type == NM_A740_TEX_BUFFER || mips > 1u) {
+            params->tex_type == NM_A740_TEX_BUFFER ||
+            (mips > 1u && params->array_pitch_bytes == 0u)) {   // fuxi r411: a pyramid needs its own layer size
             return NM_EMIT_FAIL(NM_EMIT_ERR_UNSUPPORTED_FEATURE);
         }
         NmEmitStatus tst = nm_a740_validate_tiled63_surface(
@@ -1197,7 +1198,7 @@ NmEmitStatus nm_a740_pack_texture_descriptor_ex(const NmA740TextureDescParams *p
          params->pixel_format == NM_FMT_DEPTH32_FLOAT ||
          params->pixel_format == NM_FMT_STENCIL8 ||
          params->pixel_format == NM_FMT_DEPTH32_FLOAT_STENCIL8);
-    if ((is_depth_stencil_fmt && (is_ubwc || is_tiled63)) ||
+    if ((is_depth_stencil_fmt && (is_ubwc || is_tiled63)) || (is_tiled63 && mips > 1u) ||
         (is_compressed && is_tiled63 && params->width < 16u)) {
         out_dwords[3] |= A6XX_TEX_MEMOBJ_3_TILE_ALL;
     }

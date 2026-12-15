@@ -2,6 +2,8 @@
 
 Standalone native **Metal → Adreno 740** GPU driver for Xiaomi Pad 6S Pro (`sheng`, Qualcomm SM8550, Adreno 740 `chip_id = 0x43050a01`, `3048×2032 @ 120 Hz`) running macOS on UniXNU — with **zero** `metal2vulkan`, Vulkan/Turnip runtime, or `libLLVM` dependency.
 
+**This branch (`fuxi-ios27`)** is the iOS 27 arm64e port for Xiaomi 13 (`fuxi`, SM8550, Adreno 740): see [ports/fuxi-ios27/](ports/fuxi-ios27/README.md).
+
 ## Architecture
 
 ```

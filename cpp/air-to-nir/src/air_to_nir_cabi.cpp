@@ -51,7 +51,7 @@ bool a740_preamble_consts_enabled() {
     return sEnabled;
 }
 
-constexpr const char *kRevisionPrefix = "air-to-nir-v36-a725noep-ssbo-texpres-up67";
+constexpr const char *kRevisionPrefix = "air-to-nir-v36-a725noep-ssbo-texpres-up67-fx415";
 constexpr const char *kRevisionMesaSuffix = "+mesa-85fda3b36405bcaea8bffc64aa4f2651dc90770d";
 
 char *dup_string(const std::string &s, size_t *out_len = nullptr) {
